@@ -23,8 +23,8 @@ from pathlib import Path
 
 DATA_ROOT = Path(__file__).resolve().parent / "data"
 DATA_EXPORT_DIR = Path(__file__).resolve().parent / "data_export"
-SESSION = "2026-11-24_22-09"  # Folder directly inside DATA_ROOT (or an absolute path).
-TEST_NAME = "ColdFlow"        # Folder inside the session. "" supports older layouts.
+SESSION = "2026-12-02_18-36"  # Folder directly inside DATA_ROOT (or an absolute path).
+TEST_NAME = "NO_NAME"        # Folder inside the session. "" supports older layouts.
 
 DATASET_FOLDERS = {
     "gse": "gse2v1_raw_telemetry_data",
@@ -47,8 +47,8 @@ FIELD_RENAMES = {
 # Select names AFTER renaming, without dataset prefixes here.
 # None = all numeric signals (except metadata); [] = no channels from this source.
 CHANNELS = {
-    "gse": ["Tank Vent", "LNG Tank", "LOX Tank", "pressure2"],
-    "nidaq": ["COPV", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
+    "gse": ["Tank Vent", "LNG Tank", "LOX Tank", "COPV"],
+    "nidaq": ["Chamber", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
 }
 
 # One time window shared by ALL sources, based on storageTimestamp, not file counts.
@@ -57,9 +57,12 @@ CHANNELS = {
 # "absolute": Unix seconds or ISO datetime strings, e.g. "2026-11-24T22:15:00-08:00".
 # ISO datetimes without an offset use this computer's local timezone.
 # None means the beginning/end of the available recording, respectively.
+# End mode scans newest files first and stops before the requested window, using
+# the recorder's chronological part-<time_ns>.parquet order. Channel discovery uses
+# inspected files only; --list-channels checks just the newest readable file.
 TIME_REFERENCE = "start"
-START_TIME = 500
-STOP_TIME = 550
+START_TIME = 0
+STOP_TIME = None
 X_DISPLAY = "elapsed"        # "elapsed" (seconds from test start) or "clock" (local).
 
 # Applied AFTER renaming: calibrated = recorded * multiplier + offset.
@@ -70,12 +73,12 @@ SCALES = {
     "gse.Tank Vent": (402.94591, 1.87778),
     "gse.LNG Tank": (402.94591, 1.87778),
     "gse.LOX Tank": (402.94591, 1.87778),
-    "gse.pressure2": (402.94591, 1.87778),
-    "nidaq.COPV": (2284.4816, -45.4223),
+    "gse.COPV": (2284.4816, -45.4223),
     "nidaq.LOXING": (402.45048, 0),
     "nidaq.LNGING": (402.45048, 0),
     "nidaq.LOXPOT": (402.45048, 0),
     "nidaq.LNGPOT": (402.45048, 0),
+    "nidaq.Chamber": (402.45048, 0),
 }
 
 # Output rates stay constant at every zoom level.
@@ -130,7 +133,7 @@ SIGNAL_STYLES = {
 HIDDEN_SIGNALS = []          # Start hidden; click their legend entries to show them.
 FIGURE_SIZE = (15, 8)
 OUTPUT_FILE = None          # E.g. Path("data_export/ColdFlow.png"); None opens a window.
-CSV_NAME = None             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
+CSV_NAME = "cf40_short"             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
 # CSV includes time_s (elapsed), storageTimestamp (Unix seconds), and selected signals.
 # Values are the same renamed/scaled/averaged samples passed to the plot.
 # Different-rate timestamps are combined without interpolation; missing values are blank.
@@ -258,21 +261,26 @@ def floats(table, name):
     return np.asarray(table[name].combine_chunks().to_numpy(zero_copy_only=False), dtype=float)
 
 
-def inspect_dataset(test_dir: Path, dataset: str) -> Catalog:
-    """Inspect footers, reading timestamps only when their statistics are unavailable."""
+def inspect_dataset(test_dir: Path, dataset: str, *, reference="start", start=None,
+                    list_channels=False) -> Catalog:
+    """Inspect footers; bounded end windows scan backward through chronological parts."""
     directory = test_dir / DATASET_FOLDERS[dataset]
     paths = sorted(directory.glob("*.parquet"))
     if not paths:
         raise FileNotFoundError(f"No Parquet files for {dataset}: {directory}")
-    files, numeric, all_names = [], set(), set()
-    for path in paths:
+    files, numeric, all_names, inspected = [], set(), set(), {}
+
+    def inspect(path):
+        if path in inspected:
+            return inspected[path]
+        inspected[path] = None
         try:
             with pq.ParquetFile(path) as parquet:
                 schema = parquet.schema_arrow
                 time_index = schema.get_field_index(TIME_COLUMN)
                 if time_index < 0:
                     warnings.warn(f"Skipping {path}: no {TIME_COLUMN}; cannot align it by time.")
-                    continue
+                    return None
                 groups = []
                 for index in range(parquet.metadata.num_row_groups):
                     stats = parquet.metadata.row_group(index).column(time_index).statistics
@@ -283,36 +291,73 @@ def inspect_dataset(test_dir: Path, dataset: str) -> Catalog:
                     else:
                         groups.append((-math.inf, math.inf))
                 if not groups:
-                    continue
+                    return None
                 if any(not math.isfinite(lo) for lo, _ in groups):
                     times = floats(parquet.read(columns=[TIME_COLUMN]), TIME_COLUMN)
                     finite = times[np.isfinite(times)]
                     if not finite.size:
                         warnings.warn(f"Skipping {path}: no finite timestamps.")
-                        continue
+                        return None
                     start, stop = float(finite.min()), float(finite.max())
                 else:
                     start = min(lo for lo, _ in groups)
                     stop = max(hi for _, hi in groups)
-                files.append(RecordingFile(path, set(schema.names), groups, start, stop))
+                file = RecordingFile(path, set(schema.names), groups, start, stop)
+                files.append(file)
+                inspected[path] = file
                 all_names.update(schema.names)
                 numeric.update(field.name for field in schema if numeric_type(field.type))
+                return file
         except (pa.ArrowInvalid, OSError, EOFError) as exc:
             warnings.warn(f"Skipping unreadable file {path}: {exc}")
+        return None
+
+    reverse = reference == "end" or list_channels
+    offset = float(start) if reverse and start is not None and not list_channels else None
+    if offset is not None and not math.isfinite(offset):
+        raise ValueError("Time endpoints must be finite.")
+    # Only the recorder's timestamped filenames establish chronological order.
+    chronological = all(path.stem.startswith("part-") and path.stem[5:].isdigit()
+                        for path in paths)
+    if reverse and chronological:
+        paths.sort(key=lambda path: int(path.stem[5:]))
+    bounded = reverse and chronological and offset is not None
+    if bounded and not list_channels:
+        # Keep the original test origin for elapsed times and averaging grids.
+        for path in paths:
+            if inspect(path) is not None:
+                break
+    cutoff = None
+    for path in reversed(paths) if reverse else paths:
+        file = inspect(path)
+        if file is None:
+            continue
+        if list_channels:
+            break
+        if not bounded:
+            continue
+        if cutoff is None:
+            # Each source uses its own end here. An earlier source end scans a
+            # superset of the final window, which uses the latest end of ALL sources.
+            cutoff = file.stop + offset
+        if file.stop < cutoff:
+            break
+
+    renames = FIELD_RENAMES.get(dataset, {})
     if not files:
         raise ValueError(f"No readable, timestamped recordings in {directory}")
 
-    renames = FIELD_RENAMES.get(dataset, {})
     unknown = set(renames) - all_names
     if unknown:
-        raise ValueError(f"Unknown rename sources for {dataset}: {sorted(unknown)}")
+        raise ValueError(f"Rename sources not found in inspected files for {dataset}: {sorted(unknown)}")
     if set(renames) & METADATA_COLUMNS:
         raise ValueError(f"Do not rename metadata columns in {dataset}.")
     final_names = [renames.get(name, name) for name in all_names]
     if len(set(final_names)) != len(final_names):
         raise ValueError(f"FIELD_RENAMES creates duplicate names in {dataset}; use a simultaneous swap.")
     signals = {renames.get(name, name): name for name in sorted(numeric - METADATA_COLUMNS)}
-    print(f"{dataset}: {len(files)}/{len(paths)} readable files; "
+    files.sort(key=lambda file: file.path)
+    print(f"{dataset}: inspected {len(inspected)}/{len(paths)} files; {len(files)} readable; "
           f"{len(signals)} numeric signals; {min(f.start for f in files):.3f}–"
           f"{max(f.stop for f in files):.3f} Unix seconds")
     return Catalog(dataset, files, signals)
@@ -377,7 +422,8 @@ def select_channels(catalog, requested):
     names = list(catalog.signals) if requested is None else list(requested)
     missing = set(names) - catalog.signals.keys()
     if missing:
-        raise ValueError(f"Unknown channels for {catalog.dataset}, AFTER renaming: {sorted(missing)}. "
+        raise ValueError(f"Channels not found in inspected files for {catalog.dataset}, "
+                         f"AFTER renaming: {sorted(missing)}. "
                          "Use --list-channels to see available names.")
     if len(set(names)) != len(names):
         raise ValueError(f"Duplicate channels selected for {catalog.dataset}")
@@ -960,13 +1006,6 @@ def main(argv=None):
         session = args.data_root / session
     test_dir = session / args.test
     print(f"Test directory: {test_dir}")
-    catalogs = [inspect_dataset(test_dir, dataset) for dataset in args.datasets]
-    if args.list_channels:
-        for catalog in catalogs:
-            for name, original in catalog.signals.items():
-                print(f"  {catalog.dataset}.{name}" + (f"  (recorded as {original})" if name != original else ""))
-        return
-
     selected = {dataset: CHANNELS.get(dataset) for dataset in args.datasets}
     if args.channels:
         selected = {dataset: None if args.channels == ["all"] else [] for dataset in args.datasets}
@@ -976,6 +1015,14 @@ def main(argv=None):
                 if not separator or dataset not in selected:
                     parser.error(f"Channel '{key}' must be dataset.Signal from a selected dataset")
                 selected[dataset].append(name)
+    catalogs = [inspect_dataset(test_dir, dataset, reference=args.time_reference, start=args.start,
+                                list_channels=args.list_channels)
+                for dataset in args.datasets]
+    if args.list_channels:
+        for catalog in catalogs:
+            for name, original in catalog.signals.items():
+                print(f"  {catalog.dataset}.{name}" + (f"  (recorded as {original})" if name != original else ""))
+        return
     # Validate every requested channel before loading any signal arrays.
     names = {catalog.dataset: select_channels(catalog, selected[catalog.dataset]) for catalog in catalogs}
     start, stop, origin = resolve_window(catalogs, args.time_reference, args.start, args.stop)

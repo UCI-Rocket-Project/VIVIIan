@@ -135,7 +135,7 @@ GSE2V1_FIELD_NAME_MAP = {
     "externalAdcValidBitmask": "externalAdcValidBitmask",
     "pressure0": "Tank Vent",
     "pressure1": "LNG Tank",
-    "pressure2": "pressure2",
+    "pressure2": "COPV",
     "pressure3": "LOX Tank",
     "loadCellForce2": "loadCellForce2",
     "loadCellForce3": "loadCellForce3",

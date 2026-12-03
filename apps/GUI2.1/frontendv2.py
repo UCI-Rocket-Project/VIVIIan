@@ -132,7 +132,7 @@ PT_SCALES = {
     
     # "VENT": (402.45048,0),
     # "COPV": (1255.98144,0),#(24471.303,5.4077),
-    "COPV": (2284.4816,-45.4223),#(24471.303,5.4077),
+    #"COPV": (2284.4816,-45.4223),#(24471.303,5.4077),
     # "ai7": (1,0),
     "LOXING": (402.45048,0),
     "LNGING": (402.45048,0),
@@ -141,15 +141,18 @@ PT_SCALES = {
     "LNGPOT": (402.45048,0),
     # "PT10": (1,0),
     "Thrust": (1,0),
-    "1": (1,0),
+    "ChamberAlt": (402.45048,0),
     "2": (1,0),
+    # "Chamber": (402.45048,0),
+    "Chamber": (713.43498,-16.43183),
 }
 
 # Firmware pressure/force units pass through until channel calibrations are supplied.
 GSE_SCALES = {
     "Tank Vent": (402.94591, 1.87778),
     "LNG Tank": (402.94591, 1.87778),
-    "pressure2": (1.0, 0.0),
+    # "COPV": (2284.4816,-45.4223),
+    "COPV": (1276.7661,-3.24946),
     "LOX Tank": (402.94591, 1.87778),
 }
 # Remove a field from this set to enable its trace and graph readouts again.

@@ -19,7 +19,7 @@ NIDAQ_ROWS_PER_FRAME = 1000
 NIDAQ_FIELD_NAME_MAP = { 
     # "ai1": "VENT",# "PT0",
     # "ai0": "PT1",# "PT1", WAS LOX TANK
-    "ai8": "LNGING", # "PT2", WAS COPV
+    "ai8": "LNGING", # "PT2"
     "ai9": "LNGPOT",# "PT3",
     # "ai2": "LNGTANK",# "PT4",
     # "ai10": "LOXTANK",# "PT5",
@@ -28,9 +28,9 @@ NIDAQ_FIELD_NAME_MAP = {
     "ai10": "LOXING",# "PT6",
     "ai12": "LOXPOT",# "PT10"
     "ai7": "Thrust",# "LC0"
-    "ai2": "1",# "PT4",
+    "ai2": "ChamberAlt",# "PT4",
     "ai11": "2",# "PT6",
-    "ai3": "COPV",# "PT7", WAS LNGING
+    "ai3": "Chamber",# "PT7", WAS COPV
 }
 
 
