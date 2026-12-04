@@ -31,7 +31,7 @@ GSE2V1_CMD_FLIGHT_BIND = "grpc://0.0.0.0:8827"
 GSE2V1_HEADER_ALIGN_BYTES = b"\xef\xbe\xad\xde"
 
 # The wire packet is serialized without C++ struct padding.
-GSE2V1_DATA_FORMAT = "<I I 18? 14f 3I B 8f I"
+GSE2V1_DATA_FORMAT = "<I I 18? 14f 3f B 8f I"
 GSE2V1_DATA_SIZE = struct.calcsize(GSE2V1_DATA_FORMAT)
 
 GSE2V1_COMMAND_FORMAT = "<I 15? I"

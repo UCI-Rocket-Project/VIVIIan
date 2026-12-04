@@ -2,22 +2,28 @@
 
 Adapted from 19b75a8 (CDA Testing Remap). Uses the single-load-cell
 protocol already defined in GUI2.0: little-endian uint32 timestamp (ms)
-followed by int32 force (lbf), with no magic header or CRC. Force passes
-through unchanged.
+followed by int32 force (lbf), with no magic header or CRC. Force is smoothed
+with a rolling sample mean over the last 5 seconds of board timestamps.
+Configure this with --average-window-s (0 forwards raw force). Each packet
+produces one row with its original timestamp; startup uses the samples
+available so far. The averaging window resets on TCP reconnect or a backward
+timestamp (including board restart or uint32 wrap).
 
 Run with --help to configure the board and destination. The destination must
 be a running Flight do_put receiver accepting LOADCELL_FIELD_NAMES (two
 float64 columns). GUI2.1/backend.py receives this stream on port 8835,
-records it, and forwards it to the frontend on port 8836.
+records the averaged force, and forwards it to the frontend on port 8836.
 As in the GSE connector, readings are dropped while Flight is unavailable;
-this connector does not buffer or replay them.
+this connector does not queue or replay output rows.
 """
 from __future__ import annotations
 
 import argparse
+import math
 import socket
 import struct
 import time
+from collections import deque
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -31,6 +37,7 @@ LOADCELL_RECONNECT_S = 0.5
 # Separate destination from the GSE receiver on 8815.
 LOADCELL_FLIGHT_BIND = "grpc://127.0.0.1:8835"
 LOADCELL_ROWS_PER_FRAME = 1
+LOADCELL_AVERAGE_WINDOW_S = 5.0
 LOADCELL_DATA_FORMAT = "<Ii"
 LOADCELL_DATA_SIZE = struct.calcsize(LOADCELL_DATA_FORMAT)
 LOADCELL_FIELD_NAME_MAP = {
@@ -156,14 +163,42 @@ def make_telemetry_writer(
     )
 
 
+class _ForceMovingAverage:
+    """Sample mean for (timestamp - window, timestamp], in board milliseconds."""
+
+    def __init__(self, window_s: float) -> None:
+        if not math.isfinite(window_s) or window_s < 0:
+            raise ValueError("average window must be finite and nonnegative")
+        self._window_ms = window_s * 1000.0
+        self._samples: deque[tuple[int, int]] = deque()
+        self._total = 0
+
+    def update(self, timestamp: int, force: int) -> float:
+        if self._window_ms == 0:
+            return float(force)
+        if self._samples and timestamp < self._samples[-1][0]:
+            self._samples.clear()
+            self._total = 0
+        cutoff = timestamp - self._window_ms
+        while self._samples and self._samples[0][0] <= cutoff:
+            _, expired_force = self._samples.popleft()
+            self._total -= expired_force
+        self._samples.append((timestamp, force))
+        self._total += force
+        return self._total / len(self._samples)
+
+
 def run_loadcell_telemetry_session(
     sock: socket.socket,
     flight_address: str = LOADCELL_FLIGHT_BIND,
+    *,
+    average_window_s: float = LOADCELL_AVERAGE_WINDOW_S,
 ) -> None:
+    average = _ForceMovingAverage(average_window_s)
     telemetry_writer = make_telemetry_writer(flight_address)
     try:
-        for packet in read_loadcell_packets(sock):
-            telemetry_writer.write_row(packet)
+        for timestamp, force in read_loadcell_packets(sock):
+            telemetry_writer.write_row((timestamp, average.update(timestamp, force)))
     finally:
         telemetry_writer.close()
 
@@ -176,15 +211,26 @@ def main() -> None:
         "--flight-address", default=LOADCELL_FLIGHT_BIND,
         help="Destination Flight do_put receiver (default: %(default)s)",
     )
+    parser.add_argument(
+        "--average-window-s", type=float, default=LOADCELL_AVERAGE_WINDOW_S,
+        help="Rolling force averaging window in seconds; 0 disables averaging (default: %(default)s)",
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.average_window_s) or args.average_window_s < 0:
+        parser.error("--average-window-s must be finite and nonnegative")
     try:
         while True:
             try:
                 print(f"Load cell: connecting to {args.ip}:{args.port}")
                 with socket.create_connection((args.ip, args.port), timeout=5.0) as sock:
                     sock.settimeout(2.0)
-                    print(f"Load cell: forwarding timestamp + Thrust to {args.flight_address}")
-                    run_loadcell_telemetry_session(sock, args.flight_address)
+                    print(
+                        f"Load cell: forwarding timestamp + Thrust to {args.flight_address} "
+                        f"(averaging window: {args.average_window_s:g}s)"
+                    )
+                    run_loadcell_telemetry_session(
+                        sock, args.flight_address, average_window_s=args.average_window_s,
+                    )
             except (OSError, ConnectionError) as exc:
                 print(f"Load cell: TCP session ended: {exc}")
             print(f"Load cell: reconnecting in {LOADCELL_RECONNECT_S:.1f}s")

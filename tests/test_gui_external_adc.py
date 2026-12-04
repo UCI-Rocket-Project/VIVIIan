@@ -30,8 +30,8 @@ class ExternalAdcTests(unittest.TestCase):
     def test_wire_order_and_fragmented_packets(self):
         # Build independently of the connector format to check firmware offsets.
         body = (
-            struct.pack("<II18?14f3I", 0xDEADBEEF, 42, *([True] * 18),
-                        *([2.5] * 14), 300, 310, 295)
+            struct.pack("<II18?14f3f", 0xDEADBEEF, 42, *([True] * 18),
+                        *([2.5] * 14), 300.25, -10.5, 295.75)
             + struct.pack("<B8f", 0xA5, *range(8))
         )
         packet = body + struct.pack("<I", binascii.crc32(body) & 0xFFFFFFFF)
@@ -42,7 +42,8 @@ class ExternalAdcTests(unittest.TestCase):
         decoded = next(read_gse2v1_packets(sock))
         latest = dict(zip(GSE2V1_FIELD_NAMES, decoded, strict=True))
         self.assertEqual(latest["externalAdcValidBitmask"], 0xA5)
-        self.assertEqual(latest["temperature2"], 295)
+        self.assertEqual([latest[f"temperature{i}"] for i in range(3)],
+                         [300.25, -10.5, 295.75])
         for i, field in enumerate(GSE2V1_EXTERNAL_ADC_FIELDS):
             self.assertEqual(latest[field], i)
         self.assertEqual(make_echo_row(decoded, True), [1.0] * 16)
@@ -59,12 +60,12 @@ class ExternalAdcTests(unittest.TestCase):
     def test_missing_or_nonfinite_values_are_invalid(self):
         for mask in (None, float("nan"), float("inf"), -1, 256, 1.5):
             self.assertFalse(gse2v1_field_valid(
-                {"externalAdcValidBitmask": mask, "pressure0": 12.0}, "pressure0",
+                {"externalAdcValidBitmask": mask, "Tank Vent": 12.0}, "Tank Vent",
             ))
-        self.assertFalse(gse2v1_field_valid({"pressure0": 12.0}, "pressure0"))
+        self.assertFalse(gse2v1_field_valid({"Tank Vent": 12.0}, "Tank Vent"))
         for value in (None, float("nan"), float("inf")):
             self.assertFalse(gse2v1_field_valid(
-                {"externalAdcValidBitmask": 255, "pressure0": value}, "pressure0",
+                {"externalAdcValidBitmask": 255, "Tank Vent": value}, "Tank Vent",
             ))
         self.assertTrue(gse2v1_field_valid({}, "temperature0"))
 
@@ -73,13 +74,13 @@ class ExternalAdcTests(unittest.TestCase):
         self.assertEqual(len(packet), GSE2V1_DATA_SIZE)
         latest = dict(zip(GSE2V1_FIELD_NAMES, decode_gse2v1_data(packet), strict=True))
         self.assertEqual(latest["externalAdcValidBitmask"], 0x81)
-        self.assertEqual(latest["pressure0"], 100.0)
+        self.assertEqual(latest["Tank Vent"], 100.0)
         self.assertEqual(latest["loadCellForce5"], 0.0)
         self.assertEqual(latest["crc"], binascii.crc32(packet[:-4]) & 0xFFFFFFFF)
 
     def test_graph_masks_before_scaling_and_recovers(self):
-        server = SimpleNamespace(latest={"externalAdcValidBitmask": 1, "pressure0": 10.0})
-        graph = NidaqGraph(server, field_names={"pressure0": (2, 3)},
+        server = SimpleNamespace(latest={"externalAdcValidBitmask": 1, "Tank Vent": 10.0})
+        graph = NidaqGraph(server, field_names={"Tank Vent": (2, 3)},
                            field_validity=gse2v1_field_valid)
         graph.update()
         self.assertEqual(graph.history[-1], [23.0])
@@ -91,8 +92,8 @@ class ExternalAdcTests(unittest.TestCase):
         self.assertEqual(graph.history[-1], [23.0])
 
     def test_invalid_graph_has_finite_axes_and_visible_label(self):
-        server = SimpleNamespace(latest={"externalAdcValidBitmask": 0, "pressure0": 99.0})
-        graph = NidaqGraph(server, field_names={"pressure0": (1, 0)},
+        server = SimpleNamespace(latest={"externalAdcValidBitmask": 0, "Tank Vent": 99.0})
+        graph = NidaqGraph(server, field_names={"Tank Vent": (1, 0)},
                            field_validity=gse2v1_field_valid)
         graph.update()
         server.latest = dict(server.latest)
@@ -106,12 +107,12 @@ class ExternalAdcTests(unittest.TestCase):
             limits = plot.set_next_axes_limits.call_args.args
             self.assertTrue(all(math.isfinite(v) for v in limits[:4]))
             self.assertTrue(np.isnan(plot.plot_line.call_args.args[2]).all())
-        self.assertIn("pressure0: INVALID", [call.args[1] for call in ui.text_colored.call_args_list])
+        self.assertIn("Tank Vent: INVALID", [call.args[1] for call in ui.text_colored.call_args_list])
 
     def test_table_marks_masked_finite_value_invalid(self):
-        server = SimpleNamespace(name="gse", fields=("pressure0", "temperature0"),
+        server = SimpleNamespace(name="gse", fields=("Tank Vent", "temperature0"),
                                  latest={"externalAdcValidBitmask": 0,
-                                         "pressure0": 100.0, "temperature0": 300})
+                                         "Tank Vent": 100.0, "temperature0": 300})
         ui = MagicMock()
         draw_table(ui, server, field_validity=gse2v1_field_valid)
         self.assertEqual(ui.text_colored.call_args.args[1], "INVALID")

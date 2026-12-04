@@ -148,7 +148,7 @@ PT_SCALES = {
     "Chamber": (713.43498,-16.43183),
 }
 
-# Firmware pressure/force units pass through until channel calibrations are supplied.
+# Per-channel calibration: displayed value = firmware value * multiplier + offset
 GSE_SCALES = {
     "Tank Vent": (402.94591, 1.87778),
     "LNG Tank": (402.94591, 1.87778),
@@ -156,15 +156,19 @@ GSE_SCALES = {
     "COPV": (1276.7661,-3.24946),
     "LOX Tank": (402.94591, 1.87778),
     "Thrust": (667.7721, 31.0),
+    # Thermocouples pass through in firmware units until calibrated individually.
+    "temperature0": (1.0, 0.0),
+    "temperature1": (1.0, 0.0),
+    "temperature2": (1.0, 0.0),
 }
-# Remove a field from this set to enable its trace and graph readouts again.
+# Remove a field from this set to enable its trace and graph readouts again
 GSE_DISABLED_FIELDS = {
     # "loadCellForce2", "loadCellForce3", "loadCellForce4", "loadCellForce5",
     "loadCellForce2", "loadCellForce4", "loadCellForce5",
 }
 
 # Dedicated load cell board
-LOADCELL_SCALES = {"Thrust": (0.0265, 0.0)}
+LOADCELL_SCALES = {"Thrust": (0.05333, -0.599)}
 
 
 def make_sensor_graph(servers: tuple[LatestServer, ...]) -> SensorGraph:
@@ -182,7 +186,7 @@ def make_sensor_graph(servers: tuple[LatestServer, ...]) -> SensorGraph:
             ),
             "Load Cell": NidaqGraph(by_name["loadcell"], field_names=LOADCELL_SCALES),
         },
-        title="Sensors: NI-DAQ + GSE Ext ADC + Load Cell",
+        title="Sensors: NI-DAQ + GSE + Load Cell",
     )
 
 

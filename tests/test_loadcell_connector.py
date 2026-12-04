@@ -16,6 +16,57 @@ import loadcellconnector as connector
 
 
 class LoadCellConnectorTests(unittest.TestCase):
+    def test_time_window_expires_samples_at_boundary_and_after_gap(self):
+        average = connector._ForceMovingAverage(0.5)
+        self.assertEqual(average.update(100, 10), 10)
+        self.assertEqual(average.update(200, 30), 20)
+        self.assertEqual(average.update(599, 50), 30)
+        self.assertEqual(average.update(600, 70), 50)
+        self.assertEqual(average.update(2000, -20), -20)
+
+    def test_duplicate_timestamps_are_all_averaged(self):
+        average = connector._ForceMovingAverage(5)
+        self.assertEqual(average.update(42, -10), -10)
+        self.assertEqual(average.update(42, 20), 5)
+
+    def test_backward_timestamps_and_uint32_wrap_reset_average(self):
+        for previous_timestamp in (1000, 0xFFFFFFFF):
+            with self.subTest(previous_timestamp=previous_timestamp):
+                average = connector._ForceMovingAverage(5)
+                average.update(previous_timestamp, 100)
+                self.assertEqual(average.update(0, -20), -20)
+                self.assertEqual(average.update(1, 10), -5)
+
+    def test_zero_window_forwards_raw_force(self):
+        average = connector._ForceMovingAverage(0)
+        self.assertEqual(average.update(10, -123), -123)
+        self.assertEqual(average.update(11, 1024), 1024)
+
+    def test_invalid_windows_are_rejected_before_connecting(self):
+        for value in (-1, float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    connector._ForceMovingAverage(value)
+                with patch.object(sys, "argv", ["loadcellconnector.py", f"--average-window-s={value}"]):
+                    with patch.object(connector.socket, "create_connection") as connect:
+                        with patch("sys.stderr"), self.assertRaises(SystemExit) as exc:
+                            connector.main()
+                        self.assertEqual(exc.exception.code, 2)
+                        connect.assert_not_called()
+
+    def test_tcp_session_starts_with_fresh_average(self):
+        with patch.object(connector, "make_telemetry_writer") as factory:
+            with patch.object(connector, "read_loadcell_packets", side_effect=[
+                iter([(100, 10), (200, 30)]), iter([(300, 50)]),
+            ]):
+                connector.run_loadcell_telemetry_session(MagicMock())
+                connector.run_loadcell_telemetry_session(MagicMock())
+        self.assertEqual(
+            [call.args[0] for call in factory.return_value.write_row.call_args_list],
+            [(100, 10), (200, 20), (300, 50)],
+        )
+        self.assertEqual(factory.return_value.close.call_count, 2)
+
     def test_fragmented_and_combined_packets_preserve_signed_force(self):
         # Independent of the connector's format: GUI2.0 uses uint32 + int32.
         wire = struct.pack("<LlLl", 42, -123, 0xFFFFFFFF, 2147483647)
@@ -75,7 +126,7 @@ class LoadCellConnectorTests(unittest.TestCase):
                 with socket.create_connection(board.getsockname()) as reader:
                     sender, _ = board.accept()
                     with sender:
-                        sender.sendall(struct.pack("<LlLl", 1234, -25, 1235, 1024))
+                        sender.sendall(struct.pack("<LlLlLl", 1234, -25, 1235, 1024, 6234, -10))
                         sender.shutdown(socket.SHUT_WR)
                         with self.assertRaises(ConnectionError):
                             connector.run_loadcell_telemetry_session(
@@ -84,7 +135,8 @@ class LoadCellConnectorTests(unittest.TestCase):
             self.assertTrue(received.wait(5), "Flight receiver did not finish")
         self.assertEqual(batches, [
             {"timestamp": [1234.0], "Thrust": [-25.0]},
-            {"timestamp": [1235.0], "Thrust": [1024.0]},
+            {"timestamp": [1235.0], "Thrust": [499.5]},
+            {"timestamp": [6234.0], "Thrust": [507.0]},
         ])
 
 
