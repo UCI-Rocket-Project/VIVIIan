@@ -27,7 +27,7 @@ NIDAQ_FIELD_NAME_MAP = {
     # "ai3": "LNGING",# "PT7",
     "ai10": "LOXING",# "PT6",
     "ai12": "LOXPOT",# "PT10"
-    "ai7": "Thrust",# "LC0"
+    "ai7": "3",# "LC0"
     "ai2": "ChamberAlt",# "PT4",
     "ai11": "2",# "PT6",
     "ai3": "Chamber",# "PT7", WAS COPV

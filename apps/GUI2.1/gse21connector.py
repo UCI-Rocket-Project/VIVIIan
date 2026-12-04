@@ -138,7 +138,7 @@ GSE2V1_FIELD_NAME_MAP = {
     "pressure2": "COPV",
     "pressure3": "LOX Tank",
     "loadCellForce2": "loadCellForce2",
-    "loadCellForce3": "loadCellForce3",
+    "loadCellForce3": "Thrust",
     "loadCellForce4": "loadCellForce4",
     "loadCellForce5": "loadCellForce5",
     "crc": "crc",

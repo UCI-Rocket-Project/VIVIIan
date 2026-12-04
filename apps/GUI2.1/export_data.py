@@ -23,8 +23,8 @@ from pathlib import Path
 
 DATA_ROOT = Path(__file__).resolve().parent / "data"
 DATA_EXPORT_DIR = Path(__file__).resolve().parent / "data_export"
-SESSION = "2026-12-02_18-36"  # Folder directly inside DATA_ROOT (or an absolute path).
-TEST_NAME = "NO_NAME"        # Folder inside the session. "" supports older layouts.
+SESSION = "cold_flow_42"  # Folder directly inside DATA_ROOT (or an absolute path).
+TEST_NAME = "pressureDecay2"        # Folder inside the session. "" supports older layouts.
 
 DATASET_FOLDERS = {
     "gse": "gse2v1_raw_telemetry_data",
@@ -48,7 +48,7 @@ FIELD_RENAMES = {
 # None = all numeric signals (except metadata); [] = no channels from this source.
 CHANNELS = {
     "gse": ["Tank Vent", "LNG Tank", "LOX Tank", "COPV"],
-    "nidaq": ["Chamber", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
+    "nidaq": ["Chamber", "1", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
 }
 
 # One time window shared by ALL sources, based on storageTimestamp, not file counts.
@@ -60,9 +60,9 @@ CHANNELS = {
 # End mode scans newest files first and stops before the requested window, using
 # the recorder's chronological part-<time_ns>.parquet order. Channel discovery uses
 # inspected files only; --list-channels checks just the newest readable file.
-TIME_REFERENCE = "start"
-START_TIME = 0
-STOP_TIME = None
+TIME_REFERENCE = "end"
+START_TIME = -600
+STOP_TIME = 0
 X_DISPLAY = "elapsed"        # "elapsed" (seconds from test start) or "clock" (local).
 
 # Applied AFTER renaming: calibrated = recorded * multiplier + offset.
@@ -73,12 +73,13 @@ SCALES = {
     "gse.Tank Vent": (402.94591, 1.87778),
     "gse.LNG Tank": (402.94591, 1.87778),
     "gse.LOX Tank": (402.94591, 1.87778),
-    "gse.COPV": (2284.4816, -45.4223),
+    "gse.COPV": (1276.7661,-3.24946),
     "nidaq.LOXING": (402.45048, 0),
     "nidaq.LNGING": (402.45048, 0),
     "nidaq.LOXPOT": (402.45048, 0),
     "nidaq.LNGPOT": (402.45048, 0),
-    "nidaq.Chamber": (402.45048, 0),
+    "nidaq.Chamber": (713.43498,-16.43183),
+    "nidaq.1": (402.45048,0),
 }
 
 # Output rates stay constant at every zoom level.
@@ -133,7 +134,7 @@ SIGNAL_STYLES = {
 HIDDEN_SIGNALS = []          # Start hidden; click their legend entries to show them.
 FIGURE_SIZE = (15, 8)
 OUTPUT_FILE = None          # E.g. Path("data_export/ColdFlow.png"); None opens a window.
-CSV_NAME = "cf40_short"             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
+CSV_NAME = "cf42_short"             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
 # CSV includes time_s (elapsed), storageTimestamp (Unix seconds), and selected signals.
 # Values are the same renamed/scaled/averaged samples passed to the plot.
 # Different-rate timestamps are combined without interpolation; missing values are blank.

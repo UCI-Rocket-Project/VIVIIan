@@ -25,16 +25,24 @@ from nidaq_gse import (
     NIDAQ_NUM_SIGNALS,
     NIDAQ_ROWS_PER_FRAME,
 )
+from loadcellconnector import (
+    LOADCELL_FIELD_NAMES,
+    LOADCELL_NUM_SIGNALS,
+    LOADCELL_ROWS_PER_FRAME,
+)
 NIDAQ_FLIGHT_BIND = "grpc://0.0.0.0:8825"
+LOADCELL_FLIGHT_BIND = "grpc://0.0.0.0:8835"
 #NIDAQ_VOLTAGE_SCALE = 399.4583344984201
 NIDAQ_VOLTAGE_SCALE = 1
 FRONTEND_FLIGHT_GSE2V1_CONNECT = "grpc://127.0.0.1:8819"
 FRONTEND_FLIGHT_NIDAQ_CONNECT = "grpc://127.0.0.1:8826"
+FRONTEND_FLIGHT_LOADCELL_CONNECT = "grpc://127.0.0.1:8836"
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / datetime.now().strftime("%Y-%m-%d_%H-%M")
 STORAGE_TIMESTAMP_FIELD = "storageTimestamp"
 GSE2V1_STORAGE_FIELD_NAMES = (*GSE2V1_FIELD_NAMES, STORAGE_TIMESTAMP_FIELD)
 NIDAQ_STORAGE_FIELD_NAMES = (*NIDAQ_FIELD_NAMES, STORAGE_TIMESTAMP_FIELD)
+LOADCELL_STORAGE_FIELD_NAMES = (*LOADCELL_FIELD_NAMES, STORAGE_TIMESTAMP_FIELD)
 
 
 def backend_run_flight_server(
@@ -102,6 +110,19 @@ def nidaq_raw_telemetry_storage_write(*, stream, test_name_state) -> None:
     )
 
 
+def loadcell_raw_telemetry_storage_write(*, stream, test_name_state) -> None:
+    write_from_stream(
+        stream,
+        DATA_DIR,
+        "loadcell_raw_telemetry_data",
+        list(LOADCELL_STORAGE_FIELD_NAMES),
+        [pa.float64() for _ in LOADCELL_STORAGE_FIELD_NAMES],
+        rollover_seconds=5.0,
+        test_name_state=test_name_state,
+        start_test_name_server=False,
+    )
+
+
 def main() -> None:
     with multiprocessing.Manager() as manager:
         test_name_state = manager.Namespace()
@@ -137,6 +158,17 @@ def _run_pipeline(test_name_state) -> None:
         field_names=list(NIDAQ_FIELD_NAMES),
         flight_address=FRONTEND_FLIGHT_NIDAQ_CONNECT,
     )
+    loadcell_flight_fn = functools.partial(
+        backend_run_flight_server,
+        grpc_bind=LOADCELL_FLIGHT_BIND,
+        rows_per_frame=LOADCELL_ROWS_PER_FRAME,
+        num_signals=LOADCELL_NUM_SIGNALS,
+    )
+    frontend_loadcell_connector_fn = functools.partial(
+        generic_connector,
+        field_names=list(LOADCELL_FIELD_NAMES),
+        flight_address=FRONTEND_FLIGHT_LOADCELL_CONNECT,
+    )
 
     with pythusa.Pipeline("backend") as pipeline:
         pipeline.add_stream(
@@ -156,6 +188,13 @@ def _run_pipeline(test_name_state) -> None:
         pipeline.add_stream(
             "nidaq_decimated_signals",
             shape=(NIDAQ_ROWS_PER_FRAME // NIDAQ_AVERAGE_OVER, len(NIDAQ_FIELD_NAMES)),
+            dtype=np.float64,
+            cache_align=True,
+            frames=256,
+        )
+        pipeline.add_stream(
+            "loadcell_received_data",
+            shape=(LOADCELL_ROWS_PER_FRAME, LOADCELL_NUM_SIGNALS + 1),
             dtype=np.float64,
             cache_align=True,
             frames=256,
@@ -202,6 +241,24 @@ def _run_pipeline(test_name_state) -> None:
             fn=frontend_nidaq_connector_fn,
             reads={"stream": "nidaq_decimated_signals"},
         )
+        pipeline.add_task(
+            "loadcell_flight_server",
+            fn=loadcell_flight_fn,
+            writes={"stream": "loadcell_received_data"},
+        )
+        pipeline.add_task(
+            "loadcell_raw_telemetry_storage_write",
+            fn=functools.partial(
+                loadcell_raw_telemetry_storage_write,
+                test_name_state=test_name_state,
+            ),
+            reads={"stream": "loadcell_received_data"},
+        )
+        pipeline.add_task(
+            "frontend_loadcell_connector",
+            fn=frontend_loadcell_connector_fn,
+            reads={"stream": "loadcell_received_data"},
+        )
         pipeline.run()
         print(f"Data directory: {DATA_DIR}")
         print("GOT PASSED THE MAIN FUNC")
@@ -210,4 +267,5 @@ def _run_pipeline(test_name_state) -> None:
 if __name__ == "__main__":
     print("GSE2V1 Flight:", GSE2V1_FLIGHT_BIND)
     print("NIDAQ Flight:", NIDAQ_FLIGHT_BIND)
+    print("Load cell Flight:", LOADCELL_FLIGHT_BIND)
     main()

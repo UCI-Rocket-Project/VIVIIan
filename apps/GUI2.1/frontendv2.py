@@ -14,6 +14,7 @@ from gse21connector import (
     gse2v1_field_valid,
 )
 from nidaq_gse import NIDAQ_FIELD_NAMES
+from loadcellconnector import LOADCELL_FIELD_NAMES
 from generic_connector import LatestServer
 from gui_elements import (
     APP_BACKGROUND_COLOR,
@@ -140,7 +141,7 @@ PT_SCALES = {
     "LOXPOT": (402.45048,0),
     "LNGPOT": (402.45048,0),
     # "PT10": (1,0),
-    "Thrust": (1,0),
+    "3": (1,0),
     "ChamberAlt": (402.45048,0),
     "2": (1,0),
     # "Chamber": (402.45048,0),
@@ -154,15 +155,35 @@ GSE_SCALES = {
     # "COPV": (2284.4816,-45.4223),
     "COPV": (1276.7661,-3.24946),
     "LOX Tank": (402.94591, 1.87778),
+    "Thrust": (667.7721, 31.0),
 }
 # Remove a field from this set to enable its trace and graph readouts again.
 GSE_DISABLED_FIELDS = {
-    "loadCellForce2", "loadCellForce3", "loadCellForce4", "loadCellForce5",
+    # "loadCellForce2", "loadCellForce3", "loadCellForce4", "loadCellForce5",
+    "loadCellForce2", "loadCellForce4", "loadCellForce5",
 }
 
+# Dedicated load cell board
+LOADCELL_SCALES = {"Thrust": (0.0265, 0.0)}
 
 
-
+def make_sensor_graph(servers: tuple[LatestServer, ...]) -> SensorGraph:
+    by_name = {server.name: server for server in servers}
+    return SensorGraph(
+        {
+            "NI-DAQ": NidaqGraph(by_name["nidaq"], field_names=PT_SCALES),
+            "GSE": NidaqGraph(
+                by_name["gse"],
+                field_names={
+                    field: scale for field, scale in GSE_SCALES.items()
+                    if field not in GSE_DISABLED_FIELDS
+                },
+                field_validity=gse2v1_field_valid,
+            ),
+            "Load Cell": NidaqGraph(by_name["loadcell"], field_names=LOADCELL_SCALES),
+        },
+        title="Sensors: NI-DAQ + GSE Ext ADC + Load Cell",
+    )
 
 
 def run_imgui(servers: tuple[LatestServer, ...], test_name_control: TestNameControl) -> None:
@@ -184,20 +205,7 @@ def run_imgui(servers: tuple[LatestServer, ...], test_name_control: TestNameCont
     echo_server = next(server for server in servers if server.name == "echo")
     nidaq_server = next(server for server in servers if server.name == "nidaq")
     
-    sensor_graph = SensorGraph(
-        {
-            "NI-DAQ": NidaqGraph(nidaq_server, field_names=PT_SCALES),
-            "GSE": NidaqGraph(
-                gse_server,
-                field_names={
-                    field: scale for field, scale in GSE_SCALES.items()
-                    if field not in GSE_DISABLED_FIELDS
-                },
-                field_validity=gse2v1_field_valid,
-            ),
-        },
-        title="Sensors: NI-DAQ + GSE Ext ADC",
-    )
+    sensor_graph = make_sensor_graph(servers)
 
   
     command_buttons = make_gse2v1_command_buttons(gse_command_client, gse_server)
@@ -266,6 +274,7 @@ def main() -> None:
             ("grpc://0.0.0.0:8819", "gse", GSE2V1_FIELD_NAMES),
             ("grpc://0.0.0.0:8820", "echo", GSE2V1_ECHO_FIELD_NAMES),
             ("grpc://0.0.0.0:8826", "nidaq", NIDAQ_FIELD_NAMES),
+            ("grpc://0.0.0.0:8836", "loadcell", LOADCELL_FIELD_NAMES),
         )
     )
 

@@ -2,7 +2,6 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import warnings
@@ -18,22 +17,33 @@ import export_data as export
 
 class ExportInspectionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.output = StringIO()
-        self.stdout = redirect_stdout(self.output)
-        self.stdout.__enter__()
-        self.addCleanup(self.stdout.__exit__, None, None, None)
+        self.root = Path("recordings")
+        self.parts = {}
+        parquet_reader = pq.ParquetFile
+        self.enterContext(patch.object(
+            Path, "glob", autospec=True,
+            side_effect=lambda directory, pattern: iter(
+                path for path in self.parts if path.parent == directory and path.match(pattern)),
+        ))
+        self.enterContext(patch.object(
+            export.pq, "ParquetFile",
+            side_effect=lambda path: parquet_reader(pa.BufferReader(self.parts[path])),
+        ))
+        self.enterContext(patch.object(export, "FIELD_RENAMES", {}))
+        self.output = self.enterContext(redirect_stdout(StringIO()))
+
+    def write_part(self, path, table, statistics=True):
+        sink = pa.BufferOutputStream()
+        pq.write_table(table, sink, row_group_size=2, write_statistics=statistics)
+        self.parts[path] = sink.getvalue()
 
     def recording(self, dataset="nidaq", count=30, shift=0, statistics=True):
         folder = self.root / export.DATASET_FOLDERS[dataset]
-        folder.mkdir(exist_ok=True)
         for index in range(count):
             times = shift + index * 10 + np.array([0., 4., 10.])
-            pq.write_table(pa.table({"storageTimestamp": times, "value": times * 2}),
-                           folder / f"part-{index + 1}.parquet", row_group_size=2,
-                           write_statistics=statistics)
+            self.write_part(folder / f"part-{index + 1}.parquet",
+                            pa.table({"storageTimestamp": times, "value": times * 2}),
+                            statistics)
         return folder
 
     def inspect(self, dataset="nidaq", **kwargs):
@@ -88,8 +98,8 @@ class ExportInspectionTests(unittest.TestCase):
 
     def test_missing_statistics_and_unreadable_edges(self):
         folder = self.recording(statistics=False)
-        (folder / "part-0.parquet").write_bytes(b"PAR1")
-        (folder / "part-31.parquet").write_bytes(b"PAR1")
+        self.parts[folder / "part-0.parquet"] = pa.py_buffer(b"PAR1")
+        self.parts[folder / "part-31.parquet"] = pa.py_buffer(b"PAR1")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             recent = self.inspect(reference="end", start=-25)
@@ -99,7 +109,7 @@ class ExportInspectionTests(unittest.TestCase):
 
     def test_list_channels_reads_only_latest_readable_schema(self):
         folder = self.recording()
-        (folder / "part-31.parquet").write_bytes(b"PAR1")
+        self.parts[folder / "part-31.parquet"] = pa.py_buffer(b"PAR1")
         with warnings.catch_warnings(record=True), \
                 patch.object(export.pq, "ParquetFile", wraps=pq.ParquetFile) as reader:
             catalog = self.inspect(reference="end", start=-25, list_channels=True)
@@ -109,8 +119,8 @@ class ExportInspectionTests(unittest.TestCase):
 
     def test_channel_discovery_does_not_fall_back_to_historical_files(self):
         folder = self.recording()
-        pq.write_table(pa.table({"storageTimestamp": [100.], "historical": [1.]}),
-                       folder / "part-11.parquet")
+        self.write_part(folder / "part-11.parquet",
+                        pa.table({"storageTimestamp": [100.], "historical": [1.]}))
         with patch.object(export.pq, "ParquetFile", wraps=pq.ParquetFile) as reader:
             catalog = self.inspect(reference="end", start=-25)
             with self.assertRaisesRegex(ValueError, "not found in inspected files"):
@@ -120,8 +130,8 @@ class ExportInspectionTests(unittest.TestCase):
 
     def test_unordered_custom_filenames_keep_full_timestamp_scan(self):
         folder = self.recording(count=3)
-        (folder / "part-1.parquet").rename(folder / "z.parquet")
-        (folder / "part-3.parquet").rename(folder / "a.parquet")
+        self.parts[folder / "z.parquet"] = self.parts.pop(folder / "part-1.parquet")
+        self.parts[folder / "a.parquet"] = self.parts.pop(folder / "part-3.parquet")
         full = self.inspect()
         recent = self.inspect(reference="end", start=-15)
         self.assertEqual(len(recent.files), 3)
