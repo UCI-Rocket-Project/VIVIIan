@@ -3,7 +3,7 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pyarrow as pa
@@ -48,6 +48,9 @@ _TCP_SESSION_ERRORS = (
     socket.timeout,
 )
 
+GSE_MVAS_LNG_OPEN_OFFSET = 1
+GSE_MVAS_LOX_OPEN_OFFSET = 2
+
 
 GSE2V1_COMMAND_FIELD_NAME_MAP = {
     "igniter0Fire": "igniter0Fire",
@@ -65,6 +68,7 @@ GSE2V1_COMMAND_FIELD_NAME_MAP = {
     "solenoidState9": "solenoidState9",
     "solenoidState10": "solenoidState10",
     "solenoidState11": "solenoidState11",
+    "mvasOpen": "mvasOpen",
 }
 
 GSE2V1_COMMAND_FIELDS = tuple(GSE2V1_COMMAND_FIELD_NAME_MAP.keys())
@@ -199,11 +203,11 @@ GSE2V1_COMMAND_ECHO_FIELD_INDICES = tuple(
     GSE2V1_FIELD_INDEX[field] for field in GSE2V1_COMMAND_ECHO_FIELDS
 )
 
-GSE2V1_ECHO_FIELD_NAMES = ("connected", *GSE2V1_COMMAND_FIELD_NAMES)
+GSE2V1_ECHO_FIELD_NAMES = ("connected", *GSE2V1_COMMAND_FIELD_NAMES[:-1])
 GSE2V1_NUM_ECHO_SIGNALS = len(GSE2V1_ECHO_FIELD_NAMES)
 
 
-if len(GSE2V1_COMMAND_ECHO_FIELD_INDICES) != GSE2V1_NUM_COMMAND_SIGNALS:
+if len(GSE2V1_COMMAND_ECHO_FIELD_INDICES) != GSE2V1_NUM_COMMAND_SIGNALS - 1:
     raise ValueError("GSE2V1 command echo field count must match command field count")
 
 
@@ -459,7 +463,7 @@ def gse2v1_cmd_pack(
 
 
 def gse2v1_cmd_pack_from_row(row: np.ndarray) -> bytes:
-    n = GSE2V1_NUM_COMMAND_SIGNALS
+    n = GSE2V1_NUM_COMMAND_SIGNALS - 1
 
     if row.shape[0] < n:
         raise ValueError(f"Expected at least {n} command fields, got row length {row.shape[0]}")
@@ -478,6 +482,7 @@ def gse2v1_make_command_server(
     location: str,
     tcp_connection: socket.socket | _TcpSocketProxy,
     command_server: type[CommandServer] = CommandServer,
+    special_func: Callable[[np.ndarray, socket.socket | _TcpSocketProxy], None] | None = None,
 ) -> CommandServer:
     def _converter(data: np.ndarray) -> bytes | None:
         if data.size == 0:
@@ -489,8 +494,70 @@ def gse2v1_make_command_server(
         )
         print(f"[GSE2V1 CMD] {cmd_str}")
         return gse2v1_cmd_pack_from_row(row)
+    if special_func is None:
+        special_func = make_gse2v1_special_func(_converter)
+    return command_server(location, tcp_connection, _converter, special_func=special_func)
 
-    return command_server(location, tcp_connection, _converter)  # type: ignore[arg-type]
+
+def make_gse2v1_special_func(converter: Callable[[np.ndarray], bytes | None]):
+    current_state = np.zeros(GSE2V1_NUM_COMMAND_SIGNALS)
+    opening = np.zeros(2)
+    lock = threading.Lock()
+    cancelled = threading.Event()
+    session = None
+
+    def send(connection):
+        row = current_state.copy()
+        row[7:9] = np.maximum(row[7:9], opening)
+        if row[9]:  # Close takes precedence over pending and active openings.
+            row[7:9] = 0.0
+        connection.sendall(converter(row[None, :]))
+
+    def open_sequence(connection, stop, started_at):
+        for offset, channel in sorted(((GSE_MVAS_LNG_OPEN_OFFSET, 1), (GSE_MVAS_LOX_OPEN_OFFSET, 0))):
+            if stop.wait(max(0.0, started_at + offset - time.monotonic())):
+                return
+            with lock:
+                if stop.is_set():
+                    return
+                opening[channel] = 1.0
+                try:
+                    send(connection)  # Pack the latest commands at each offset.
+                except _TCP_SESSION_ERRORS as e:
+                    stop.set()
+                    opening.fill(0.0)
+                    print(f"[GSE2V1 CMD] delayed send failed: {e}")
+                    return
+
+    def gse2v1_special_func(data: np.ndarray, sock: socket.socket | _TcpSocketProxy) -> None:
+        nonlocal cancelled, session
+        if not data.size:
+            return
+        row = data[-1]
+        if len(row) != GSE2V1_NUM_COMMAND_SIGNALS:
+            raise ValueError(f"Expected {GSE2V1_NUM_COMMAND_SIGNALS} command fields, got {len(row)}")
+        with lock:
+            connection = sock._socket if isinstance(sock, _TcpSocketProxy) else sock
+            if connection is None:
+                raise ConnectionError("GSE2V1 TCP command socket is not connected")
+            if connection is not session:
+                cancelled.set()
+                opening.fill(0.0)
+                current_state.fill(0.0)
+                session = connection
+            start = bool(row[-1]) and not bool(current_state[-1]) and not bool(row[9])
+            current_state[:] = row
+            if not row[-1] or row[9]:
+                cancelled.set()
+                opening.fill(0.0)
+            if start:
+                cancelled.set()
+                cancelled = threading.Event()
+                opening.fill(0.0)
+                threading.Thread(target=open_sequence, args=(connection, cancelled, time.monotonic()), daemon=True).start()
+            send(connection)
+
+    return gse2v1_special_func
 
 
 def _close_socket(sock: socket.socket | None) -> None:

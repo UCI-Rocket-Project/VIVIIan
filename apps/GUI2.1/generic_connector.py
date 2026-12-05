@@ -133,10 +133,12 @@ class CommandServer (flight.FlightServerBase):
         location: str,
         tcp_connection: socket.socket,
         flight_tcp_data_converter: Callable[[np.ndarray], bytes],
+        special_func: Callable[[np.ndarray, socket.socket], None] | None = None,
     ) -> None:
         super().__init__(location)
         self._tcp_connection = tcp_connection
         self._flight_tcp_data_converter = flight_tcp_data_converter
+        self._special_func = special_func
 
     def do_put(self, context, descriptor, reader, writer):
         print("Test stand started streaming (Flight do_put)...")
@@ -146,6 +148,9 @@ class CommandServer (flight.FlightServerBase):
                 record_batch.column(i).to_numpy(zero_copy_only=False) for i in range(record_batch.num_columns)
             ]
             data = np.column_stack(arrays).astype(np.float64, copy=False)
+            if self._special_func is not None:
+                self._special_func(data, self._tcp_connection)
+                continue
             flight_data = self._flight_tcp_data_converter(data)
             if flight_data is None:
                 continue
