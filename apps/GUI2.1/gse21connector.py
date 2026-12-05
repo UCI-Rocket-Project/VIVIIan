@@ -508,19 +508,19 @@ def make_gse2v1_special_func(converter: Callable[[np.ndarray], bytes | None]):
 
     def send(connection):
         row = current_state.copy()
-        row[7:9] = np.maximum(row[7:9], opening)
+        row[7:9] = opening
         if row[9]:  # Close takes precedence over pending and active openings.
             row[7:9] = 0.0
         connection.sendall(converter(row[None, :]))
 
-    def open_sequence(connection, stop, started_at):
+    def open_sequence(connection, stop, started_at, value):
         for offset, channel in sorted(((GSE_MVAS_LNG_OPEN_OFFSET, 1), (GSE_MVAS_LOX_OPEN_OFFSET, 0))):
             if stop.wait(max(0.0, started_at + offset - time.monotonic())):
                 return
             with lock:
                 if stop.is_set():
                     return
-                opening[channel] = 1.0
+                opening[channel] = value
                 try:
                     send(connection)  # Pack the latest commands at each offset.
                 except _TCP_SESSION_ERRORS as e:
@@ -542,19 +542,20 @@ def make_gse2v1_special_func(converter: Callable[[np.ndarray], bytes | None]):
                 raise ConnectionError("GSE2V1 TCP command socket is not connected")
             if connection is not session:
                 cancelled.set()
+                cancelled = threading.Event()
                 opening.fill(0.0)
                 current_state.fill(0.0)
                 session = connection
-            start = bool(row[-1]) and not bool(current_state[-1]) and not bool(row[9])
+            changed = bool(row[-1]) != bool(current_state[-1]) and not bool(row[9])
+            manual_changes = row[7:9] != current_state[7:9]
+            opening[manual_changes] = row[7:9][manual_changes]
             current_state[:] = row
-            if not row[-1] or row[9]:
-                cancelled.set()
-                opening.fill(0.0)
-            if start:
+            if row[9]:
                 cancelled.set()
                 cancelled = threading.Event()
                 opening.fill(0.0)
-                threading.Thread(target=open_sequence, args=(connection, cancelled, time.monotonic()), daemon=True).start()
+            if changed:
+                threading.Thread(target=open_sequence, args=(connection, cancelled, time.monotonic(), float(row[-1])), daemon=True).start()
             send(connection)
 
     return gse2v1_special_func

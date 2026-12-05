@@ -535,6 +535,8 @@ def _handle_button_click(
     button_id: str,
     button: Button,
 ) -> None:
+    if button_id in ("mvas_open", "mvas_close", "open_mvas_lng", "open_mvas_lox"):
+        button.momentary_until = time.monotonic() + 1.0 if button.state else None
     _sync_button_to_client_row(client, button_id)
     _sync_button_status(button)
 
@@ -552,6 +554,8 @@ def _apply_table_state(client: GseCommandClient, table: dict[str, bool]) -> None
             continue
         table_state = table.get(button_id, False)
         button.set_state(table_state)
+        if button_id in ("mvas_open", "mvas_close", "open_mvas_lng", "open_mvas_lox"):
+            button.momentary_until = time.monotonic() + 1.0 if table_state else None
         _sync_button_status(button)
         _sync_button_to_client_row(client, button_id)
 
@@ -598,7 +602,13 @@ def sync_gse2v1_command_buttons_from_echo(
         if connected and time.monotonic() < client._ignore_echo_until:
             continue
 
-        if connected and button_id == "mvas_open":
+        if connected and (
+            button_id == "mvas_open"
+            or (
+                button_id in ("mvas_close", "open_mvas_lng", "open_mvas_lox")
+                and button.momentary_until is not None
+            )
+        ):
             continue
         command_fields = _field_names(config.get("command_field"))
         state = (
@@ -608,6 +618,9 @@ def sync_gse2v1_command_buttons_from_echo(
         )
         button.set_state(state)
         _sync_button_status(button)
+        # Delayed feedback updates the display, not the manual opening request.
+        if connected and button_id in ("open_mvas_lox", "open_mvas_lng"):
+            continue
         _sync_button_to_client_row(client, button_id)
 
 def _internal_status_to_button(button, internal_status_value: int | str):
