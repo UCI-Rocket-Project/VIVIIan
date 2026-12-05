@@ -156,8 +156,8 @@ GSE_SCALES = {
     "LOX Tank": (402.94591, 1.87778),
     "Thrust": (667.7721, 31.0),
     # Thermocouples pass through in firmware units until calibrated individually.
-    "LOX_TC_0": (1.0, 0.0),
-    "COPV_TC_1": (1.0, 0.0),
+    "LOX_TC_0": (0.0, 0.0),
+    "COPV_TC_1": (0.0, 0.0),
     "temperature2": (0.0, 0.0),
 }
 # Remove a field from this set to enable its trace and graph readouts again
