@@ -157,9 +157,9 @@ GSE_SCALES = {
     "LOX Tank": (402.94591, 1.87778),
     "Thrust": (667.7721, 31.0),
     # Thermocouples pass through in firmware units until calibrated individually.
-    "temperature0": (1.0, 0.0),
-    "temperature1": (1.0, 0.0),
-    "temperature2": (1.0, 0.0),
+    "LOX_TC_0": (1.0, 0.0),
+    "COPV_TC_1": (1.0, 0.0),
+    "temperature2": (0.0, 0.0),
 }
 # Remove a field from this set to enable its trace and graph readouts again
 GSE_DISABLED_FIELDS = {
@@ -168,7 +168,7 @@ GSE_DISABLED_FIELDS = {
 }
 
 # Dedicated load cell board
-LOADCELL_SCALES = {"Thrust": (0.05333, -0.599)}
+LOADCELL_SCALES = {"Thrust": (-0.05333, 0.599)}
 
 
 def make_sensor_graph(servers: tuple[LatestServer, ...]) -> SensorGraph:
