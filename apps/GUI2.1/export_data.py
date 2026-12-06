@@ -23,8 +23,8 @@ from pathlib import Path
 
 DATA_ROOT = Path(__file__).resolve().parent / "data"
 DATA_EXPORT_DIR = Path(__file__).resolve().parent / "data_export"
-SESSION = "cold_flow_42"  # Folder directly inside DATA_ROOT (or an absolute path).
-TEST_NAME = "pressureDecay2"        # Folder inside the session. "" supports older layouts.
+SESSION = "2026-12-05_13-15"  # Folder directly inside DATA_ROOT (or an absolute path).
+TEST_NAME = "mvastest"        # Folder inside the session. "" supports older layouts.
 
 DATASET_FOLDERS = {
     "gse": "gse2v1_raw_telemetry_data",
@@ -48,7 +48,7 @@ FIELD_RENAMES = {
 # None = all numeric signals (except metadata); [] = no channels from this source.
 CHANNELS = {
     "gse": ["Tank Vent", "LNG Tank", "LOX Tank", "COPV"],
-    "nidaq": ["Chamber", "1", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
+    "nidaq": ["Chamber", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
 }
 
 # One time window shared by ALL sources, based on storageTimestamp, not file counts.

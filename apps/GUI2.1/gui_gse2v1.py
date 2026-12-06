@@ -393,7 +393,7 @@ GSE2V1_COMMAND_BUTTONS: dict[str, dict[str, Any]] = {
         "sync_button_to_client_row": _sync_mvas_open_to_client_row,
         "enabled": abort_is_inactive,
         # Timing entries follow command_field order: LOX, then LNG.
-        "offsets_from_press": [0.0, 0.15],
+        "offsets_from_press": [0.0, 0.090],
         "momentary_seconds": [1.0, 1.0],
     },
     "open_mvas_lox": {
