@@ -1,9 +1,10 @@
 from contextlib import redirect_stdout
+import csv
 from io import StringIO
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 import warnings
 
 import numpy as np
@@ -136,6 +137,78 @@ class ExportInspectionTests(unittest.TestCase):
         recent = self.inspect(reference="end", start=-15)
         self.assertEqual(len(recent.files), 3)
         self.assert_same_export([full], [recent], start=-15)
+
+    def test_three_source_export_aligns_and_calibrates_loadcell(self):
+        # VTF6's dedicated board has its own millisecond clock and no ADC mask.
+        self.root = self.root.resolve()
+        times = 1000 + np.array([0., 0.025, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175, 0.2])
+        tables = {
+            "gse": pa.table({"storageTimestamp": times, "timestamp": times * 20,
+                             "externalAdcValidBitmask": [255.] * 9, "Tank Vent": [2.] * 9}),
+            "nidaq": pa.table({"storageTimestamp": times, "Chamber": [3.] * 9}),
+            "loadcell": pa.table({"storageTimestamp": times, "timestamp": times * 1000 + 9000,
+                                  "Thrust": [-10., -20., -30., -40., -50., -60., -70., -80., -90.]}),
+        }
+        for dataset, table in tables.items():
+            self.write_part(self.root / export.DATASET_FOLDERS[dataset] / "part-1.parquet", table)
+
+        with patch.object(export, "export_csv") as writer, \
+                patch.object(export, "plot_signals") as plotter, \
+                patch("matplotlib.pyplot.show"):
+            export.main(["--session", str(self.root.resolve()), "--test", "",
+                         "--channels", "all", "--time-reference", "start", "--start", "0",
+                         "--stop", "0.2", "--csv", "three_sources"])
+
+        signals, origin, output = writer.call_args.args
+        self.assertEqual(origin, 1000.)
+        self.assertEqual([signal.key for signal in signals],
+                         ["gse.Tank Vent", "nidaq.Chamber", "loadcell.Thrust"])
+        self.assertIs(plotter.call_args.args[0], signals)
+        thrust = signals[-1]
+        np.testing.assert_allclose(thrust.x, [0.05, 0.15])
+        np.testing.assert_allclose(thrust.y, np.array([-25., -70.]) * -0.05333 + 0.599)
+
+        handle = mock_open()
+        with patch.object(Path, "open", handle), patch.object(Path, "mkdir"):
+            export.export_csv(signals, origin, output)
+        rows = list(csv.DictReader(StringIO("".join(call.args[0] for call in
+                                                   handle().write.call_args_list))))
+        self.assertIn("loadcell.Thrust", rows[0])
+        thrust_rows = [row for row in rows if row["loadcell.Thrust"]]
+        np.testing.assert_allclose([float(row["loadcell.Thrust"]) for row in thrust_rows], thrust.y)
+        np.testing.assert_allclose([float(row["storageTimestamp"]) for row in thrust_rows],
+                                   origin + thrust.x)
+
+    def test_loadcell_raw_samples_renames_and_separate_plot_axis(self):
+        import matplotlib.pyplot as plt
+
+        folder = self.root / export.DATASET_FOLDERS["loadcell"]
+        self.write_part(folder / "part-1.parquet", pa.table({
+            "storageTimestamp": [1000., 1000.03, 1000.06],
+            "timestamp": [50., 80., 110.], "Thrust": [-10., -20., -30.],
+        }))
+        catalog = self.inspect("loadcell")
+        self.assertEqual(list(catalog.signals), ["Thrust"])
+        grids = export.make_signal_grids([catalog], {"loadcell": ["Thrust"]},
+                                         1000., 1000.06, 1000., None)
+        thrust, = export.load_signals(catalog, ["Thrust"], 1000., 1000.06, 1000.,
+                                      grids["loadcell"], None)
+        np.testing.assert_allclose(thrust.x, [0., 0.03, 0.06])
+        np.testing.assert_allclose(thrust.y, np.array([-10., -20., -30.]) * -0.05333 + 0.599)
+        pressure = export.Signal("nidaq", "Chamber", thrust.x, np.array([1., 2., 3.]))
+        fig = export.plot_signals([pressure, thrust], 1000., (1000., 1000.06),
+                                  "Load cell export", "elapsed", interactive=False)
+        try:
+            by_label = {axis.get_ylabel(): axis for axis in fig.axes}
+            self.assertEqual(by_label["Thrust (lbs)"].lines[0].get_label(), "loadcell.Thrust")
+            self.assertEqual(by_label["Thrust (lbs)"].get_ylim(), (0, 1000))
+            self.assertEqual(by_label["Pressure (psi)"].lines[0].get_label(), "nidaq.Chamber")
+        finally:
+            plt.close(fig)
+
+        with patch.object(export, "FIELD_RENAMES", {"loadcell": {"Thrust": "Engine thrust"}}):
+            renamed = self.inspect("loadcell")
+        self.assertEqual(renamed.signals, {"Engine thrust": "Thrust"})
 
 
 if __name__ == "__main__":

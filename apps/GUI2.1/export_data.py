@@ -5,6 +5,7 @@ Examples:
     python plot_test_data.py --session 2026-11-24_22-09 --test ColdFlow
     python plot_test_data.py --time-reference end --start -600 --stop 0
     python plot_test_data.py --datasets nidaq --channels nidaq.COPV nidaq.LOXING
+    python export_data.py --session VTF6 --test mvastest --datasets loadcell --channels loadcell.Thrust
     python plot_test_data.py --output-rate-hz 10
     python plot_test_data.py --raw
     python plot_test_data.py --csv cold_flow_processed
@@ -23,14 +24,15 @@ from pathlib import Path
 
 DATA_ROOT = Path(__file__).resolve().parent / "data"
 DATA_EXPORT_DIR = Path(__file__).resolve().parent / "data_export"
-SESSION = "2026-12-05_13-15"  # Folder directly inside DATA_ROOT (or an absolute path).
-TEST_NAME = "mvastest"        # Folder inside the session. "" supports older layouts.
+SESSION = "VTF6"  # Folder directly inside DATA_ROOT (or an absolute path).
+TEST_NAME = "fill"        # Folder inside the session. "" supports older layouts.
 
 DATASET_FOLDERS = {
     "gse": "gse2v1_raw_telemetry_data",
     "nidaq": "nidaq_raw_telemetry_data",
+    "loadcell": "loadcell_raw_telemetry_data",
 }
-DATASETS = ("gse", "nidaq")   # Load either or both; add other sources above if needed.
+DATASETS = ("gse", "nidaq", "loadcell")  # Select any combination of sources.
 
 # Simultaneous, temporary renames: {recorded name: new name}, per dataset.
 # Swaps are supported. Original Parquet files are never changed.
@@ -42,13 +44,17 @@ FIELD_RENAMES = {
     "nidaq": {
         # "LOXING": "LOX Injector",
     },
+    "loadcell": {
+        # "Thrust": "Engine thrust",
+    },
 }
 
 # Select names AFTER renaming, without dataset prefixes here.
 # None = all numeric signals (except metadata); [] = no channels from this source.
 CHANNELS = {
     "gse": ["Tank Vent", "LNG Tank", "LOX Tank", "COPV"],
-    "nidaq": ["Chamber", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
+    "nidaq": ["ChamberAlt", "LOXING", "LNGING", "LOXPOT", "LNGPOT"],
+    "loadcell": ["Thrust"],
 }
 
 # One time window shared by ALL sources, based on storageTimestamp, not file counts.
@@ -78,8 +84,9 @@ SCALES = {
     "nidaq.LNGING": (402.45048, 0),
     "nidaq.LOXPOT": (402.45048, 0),
     "nidaq.LNGPOT": (402.45048, 0),
-    "nidaq.Chamber": (713.43498,-16.43183),
-    "nidaq.1": (402.45048,0),
+    "nidaq.ChamberAlt": (402.45048,0),
+    # Dedicated load cell calibration, matching frontendv2.LOADCELL_SCALES.
+    "loadcell.Thrust": (-0.05333, 0.599),
 }
 
 # Output rates stay constant at every zoom level.
@@ -90,8 +97,11 @@ SCALES = {
 # Any invalid sample makes its bin a gap, rather than hiding invalidity.
 OUTPUT_RATE_HZ = 10         # Fallback for datasets/signals without an override.
 DATASET_OUTPUT_RATES_HZ = {
-    "gse": 100,
+    # VTF6: GSE is about 50 Hz and load cell about 37 Hz. Higher output rates
+    # leave empty bins between samples, breaking plotted lines into isolated points.
+    "gse": 10,
     "nidaq": 1000,
+    "loadcell": 10,
 }
 # Signal overrides use names AFTER renaming. None keeps that signal's raw samples.
 # Priority: dataset.Signal > Signal > dataset rate > OUTPUT_RATE_HZ.
@@ -112,10 +122,14 @@ AXES = {
         "label": "COPV pressure (psi)", "side": "right", "scale": "linear",
         "limits": (0, 5000), "major_tick": None, "minor_tick": None,
     },
+    "thrust": {
+        "label": "Thrust (lbs)", "side": "right", "scale": "linear",
+        "limits": (0, 1000), "major_tick": None, "minor_tick": None,
+    },
 }
 # Add axes above, then assign signals here. Unassigned signals use DEFAULT_AXIS.
 # scale can be "linear", "log" or "symlog"; major_tick/minor_tick are linear spacings.
-SIGNAL_AXES = {"COPV": "copv"}
+SIGNAL_AXES = {"COPV": "copv", "loadcell.Thrust": "thrust"}
 
 # Matplotlib line options: color, linestyle, marker, markersize, linewidth, markevery...
 # Examples of marker shapes: "o" circle, "s" square, "^" triangle, "x" cross.
@@ -129,12 +143,13 @@ SIGNAL_STYLES = {
     "LOX Tank": {"color": "tab:brown"},
     "LNGPOT": {"color": "tab:pink"},
     "LOXPOT": {"color": "tab:gray"},
+    "loadcell.Thrust": {"color": "tab:cyan"},
     # "nidaq.COPV": {"marker": "o", "markersize": 3, "linestyle": "--"},
 }
 HIDDEN_SIGNALS = []          # Start hidden; click their legend entries to show them.
 FIGURE_SIZE = (15, 8)
 OUTPUT_FILE = None          # E.g. Path("data_export/ColdFlow.png"); None opens a window.
-CSV_NAME = "cf42_short"             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
+CSV_NAME = "vtf6_initial"             # E.g. "ColdFlow_processed"; --csv NAME overrides this.
 # CSV includes time_s (elapsed), storageTimestamp (Unix seconds), and selected signals.
 # Values are the same renamed/scaled/averaged samples passed to the plot.
 # Different-rate timestamps are combined without interpolation; missing values are blank.
@@ -901,6 +916,7 @@ def plot_signals(signals, origin, window, title, x_display, interactive=True):
     lines = []
     for index, signal in enumerate(signals):
         style = {"linewidth": 1.0, "linestyle": "--" if signal.dataset == "gse" else "-",
+                 "marker": ".", "markersize": 2,
                  "color": palette[index % len(palette)]}
         style.update(SIGNAL_STYLES.get(signal.name, {}))
         style.update(SIGNAL_STYLES.get(signal.key, {}))
